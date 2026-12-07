@@ -22,7 +22,9 @@
 
 #include <iostream>
 #include <stdlib.h>
-#include <thread>
+#include <string.h>
+#include <memory>
+#include <cmath>
 #include <thorvg.h>
 #include <vector>
 #ifdef _WIN32
@@ -33,172 +35,13 @@
     #include <unistd.h>
     #include <sys/stat.h>
 #endif
-#include "lodepng.h"
 
 #define WIDTH_8K 7680
 #define HEIGHT_8K 4320
 #define SIZE_8K 33177600 //WIDTH_8K x HEIGHT_8K
 
 using namespace std;
-
-struct PngBuilder
-{
-    void build(const string& fileName, const uint32_t width, const uint32_t height, uint32_t* buffer)
-    {
-        //Used ARGB8888 so have to move pixels now
-        vector<unsigned char> image;
-        image.resize(width * height * 4);
-        for (unsigned y = 0; y < height; y++) {
-            for (unsigned x = 0; x < width; x++) {
-                uint32_t n = buffer[y * width + x];
-                image[4 * width * y + 4 * x + 0] = (n >> 16) & 0xff;
-                image[4 * width * y + 4 * x + 1] = (n >> 8) & 0xff;
-                image[4 * width * y + 4 * x + 2] = n & 0xff;
-                image[4 * width * y + 4 * x + 3] = (n >> 24) & 0xff;
-            }
-        }
-
-        unsigned error = lodepng::encode(fileName, image, width, height);
-
-        //if there's an error, display it
-        if (error) cout << "encoder error " << error << ": " << lodepng_error_text(error) << endl;
-    }
-};
-
-struct Renderer
-{
-public:
-    int render(const char* path, int w, int h, const string& dst, uint32_t bgColor)
-    {
-        //Canvas
-        if (!canvas) createCanvas();
-        if (!canvas) {
-            cout << "Error: Canvas failure" << endl;
-            return 1;
-        }
-
-        //Picture
-        auto picture = tvg::Picture::gen();
-        tvg::Result result = picture->load(path);
-        if (result == tvg::Result::Unknown) {
-            cout << "Error: Couldn't load image " << path << endl;
-            return 1;
-        } else if (result == tvg::Result::InvalidArguments) {
-            cout << "Error: Couldn't load image(Invalid path or invalid SVG image) : " << path << endl;
-            return 1;
-        } else if (result == tvg::Result::NonSupport) {
-            cout << "Error: Couldn't load image(Not supported extension) : " << path << endl;
-            return 1;
-        }
-
-        if (w == 0 || h == 0) {
-            float fw, fh;
-            picture->size(&fw, &fh);
-            w = static_cast<uint32_t>(fw);
-            h = static_cast<uint32_t>(fh);
-            if (fw > w) w++;
-            if (fh > h) h++;
-
-            if (w * h > SIZE_8K) {
-                float scale = fw / fh;
-                if (scale > 1) {
-                    w = WIDTH_8K;
-                    h = static_cast<uint32_t>(w / scale);
-                } else {
-                    h = HEIGHT_8K;
-                    w = static_cast<uint32_t>(h * scale);
-                }
-                cout << "Warning: The SVG width and/or height values exceed the 8k resolution. "
-                        "To avoid the heap overflow, the conversion to the PNG file made in " << w << " x " << h << " resolution." << endl;
-                picture->size(static_cast<float>(w), static_cast<float>(h));
-            }
-        } else {
-            picture->size(static_cast<float>(w), static_cast<float>(h));
-        }
-
-        //Buffer
-        createBuffer(w, h);
-        if (!buffer) {
-            cout << "Error: Buffer failure" << endl;
-            return 1;
-        }
-
-        if (canvas->target(buffer, w, w, h, tvg::ColorSpace::ARGB8888S) != tvg::Result::Success) {
-            cout << "Error: Canvas target failure" << endl;
-            return 1;
-        }
-
-        //Background color if needed
-        if (bgColor != 0xffffffff) {
-            uint8_t r = (uint8_t)((bgColor & 0xff0000) >> 16);
-            uint8_t g = (uint8_t)((bgColor & 0x00ff00) >> 8);
-            uint8_t b = (uint8_t)((bgColor & 0x0000ff));
-
-            auto shape = tvg::Shape::gen();
-            shape->appendRect(0, 0, static_cast<float>(w), static_cast<float>(h), 0, 0);
-            shape->fill(r, g, b);
-
-            if (canvas->add(shape) != tvg::Result::Success) return 1;
-        }
-
-        //Drawing
-        canvas->add(picture);
-        canvas->draw(true);
-        canvas->sync();
-        canvas->remove();
-
-        //Build Png
-        PngBuilder builder;
-        builder.build(dst, w, h, buffer);
-
-        cout << "Generated PNG file: " << dst << endl;
-
-        return 0;
-    }
-
-    void terminate()
-    {
-        delete (canvas);
-        tvg::Initializer::term();
-        free(buffer);
-    }
-
-private:
-    void createCanvas()
-    {
-        //Threads Count
-        auto threads = thread::hardware_concurrency();
-        if (threads > 0) --threads; 
-
-        //Initialize ThorVG Engine
-        if (tvg::Initializer::init(threads) != tvg::Result::Success) {
-            cout << "Error: Engine is not supported" << endl;
-            return;
-        }
-        if (tvg::Text::load(FONT_DIR "/PublicSans-Regular.ttf") != tvg::Result::Success) {
-            cerr << "Warning: Couldn't load the default font. Check the font path and enable ThorVG's TTF loader. Text may be missing." << endl;
-        }
-
-        //Create a Canvas
-        canvas = tvg::SwCanvas::gen();
-    }
-
-    void createBuffer(int w, int h)
-    {
-        uint32_t size = w * h;
-        //Reuse old buffer if size is enough
-        if (buffer && bufferSize >= size) return;
-
-        //Alloc or realloc buffer
-        buffer = (uint32_t*) realloc(buffer, sizeof(uint32_t) * size);
-        bufferSize = size;
-    }
-
-private:
-    tvg::SwCanvas* canvas = nullptr;
-    uint32_t* buffer = nullptr;
-    uint32_t bufferSize = 0;
-};
+using namespace tvg;
 
 struct App
 {
@@ -249,42 +92,36 @@ public:
             }
         }
 
+        if (paths.empty()) return help();
+
+        if (Initializer::init() != Result::Success) return 1;
+        if (Text::load(FONT_DIR "/PublicSans-Regular.ttf") != Result::Success) {
+            cerr << "Warning: Couldn't load the default font. Check the font path and enable ThorVG's TTF loader. Text may be missing." << endl;
+        }
+
         int ret = 0;
-        if (paths.empty()) {
-            //no attributes - print help
-            return help();
+        for (auto path : paths) {
+            auto fullPath = realPath(path);
+            if (!fullPath) {
+                cout << "Error: Invalid file or path name: \"" << path << "\"" << endl;
+                continue;
+            }
 
-        } else {
-            for (auto path : paths) {
-                auto real_path = realFile(path);
-                if (real_path) {
-                    if (isDirectory(real_path)) {
-                        //load from directory
-                        cout << "Trying load from directory \"" << real_path << "\"." << endl;
-                        if ((ret = handleDirectory(real_path))) break;
-
-                    } else if (svgFile(path)) {
-                        //load single file
-                        if ((ret = renderFile(real_path))) break;
-                    } else {
-                        //not a directory and not .svg file
-                        cout << "Error: File \"" << path << "\" is not a proper svg file." << endl;
-                    }
-
-                } else {
-                    cout << "Error: Invalid file or path name: \"" << path << "\"" << endl;
-                }
+            if (isDirectory(fullPath)) {
+                cout << "Trying load from directory \"" << fullPath << "\"." << endl;
+                if ((ret = handleDirectory(fullPath))) break;
+            } else if (svgFile(path)) {
+                if ((ret = convert(fullPath))) break;
+            } else {
+                cout << "Error: File \"" << path << "\" is not a proper svg file." << endl;
             }
         }
 
-        //Terminate renderer
-        renderer.terminate();
-
+        if (Initializer::term() != Result::Success) return 1;
         return ret;
     }
 
 private:
-    Renderer renderer;
     uint32_t bgColor = 0xffffffff;
     uint32_t width = 0;
     uint32_t height = 0;
@@ -303,7 +140,7 @@ private:
         return length > 4 && (strcmp(&path[length - 4], ".svg") == 0);
     }
 
-    const char* realFile(const char* path)
+    const char* realPath(const char* path)
     {
         //real path
         free(full);  // free previous if exist
@@ -334,7 +171,45 @@ private:
 #endif
     }
 
-    int renderFile(const char* path)
+    bool convert(const char* in, const string& out)
+    {
+        auto picture = unique_ptr<Picture>(Picture::gen());
+        if (picture->load(in) != Result::Success) return false;
+
+        float w, h;
+        picture->size(&w, &h);
+        if (width && height) {
+            w = static_cast<float>(width);
+            h = static_cast<float>(height);
+            picture->size(w, h);
+        } else if (ceil(w) * ceil(h) > SIZE_8K) {
+            float scale = w / h;
+            if (scale > 1) {
+                w = WIDTH_8K;
+                h = floor(w / scale);
+            } else {
+                h = HEIGHT_8K;
+                w = floor(h * scale);
+            }
+            cout << "Warning: The SVG width and/or height values exceed the 8k resolution. "
+                    "To avoid the heap overflow, the conversion to the PNG file made in " << w << " x " << h << " resolution." << endl;
+            picture->size(w, h);
+        }
+
+        auto saver = unique_ptr<Saver>(Saver::gen());
+
+        //set a background color
+        if (bgColor != 0xffffffff) {
+            auto bg = Shape::gen();
+            bg->fill((bgColor >> 16) & 0xff, (bgColor >> 8) & 0xff, bgColor & 0xff);
+            bg->appendRect(0, 0, ceil(w), ceil(h));
+            saver->background(bg);
+        }
+        if (saver->save(picture.release(), out.c_str(), 100) != Result::Success) return false;
+        return saver->sync() == Result::Success;
+    }
+
+    int convert(const char* path)
     {
         if (!path) return 1;
 
@@ -344,7 +219,13 @@ private:
         string dst(path, dot - path);
         dst += ".png";
 
-        return renderer.render(path, width, height, dst, bgColor);
+        if (convert(path, dst)) {
+            cout << "Generated PNG file: " << dst << endl;
+            return 0;
+        }
+
+        cout << "Failed Converting PNG file: " << path << endl;
+        return 1;
     }
 
     int handleDirectory(const string& path)
@@ -372,7 +253,7 @@ private:
                 string fullpath = string(path);
                 fullpath += '\\';
                 fullpath += fd.cFileName;
-                ret = renderFile(fullpath.c_str());
+                ret = convert(fullpath.c_str());
                 if (ret) break;
             }
         } while (FindNextFile(h, &fd));
@@ -402,7 +283,7 @@ private:
                 string fullpath = string(path);
                 fullpath += '/';
                 fullpath += entry->d_name;
-                ret = renderFile(fullpath.c_str());
+                ret = convert(fullpath.c_str());
                 if (ret) break;
             }
         }

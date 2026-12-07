@@ -63,7 +63,7 @@ Examples:
 
 ## SVG to PNG
 
-> [!IMPORTANT] This tool requires ThorVG to be built with the **SVG loader** enabled. The **TTF loader** is required to render text using the bundled default font.
+> [!IMPORTANT] This tool requires ThorVG to be built with the **SVG loader** and **PNG saver** enabled. The **TTF loader** is required to render text using the bundled default font.
 
 ThorVG provides an executable `tvg-svg2png` converter that generates a PNG file from an SVG file.
 
